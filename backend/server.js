@@ -5,6 +5,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { getLastDbError } = require('./config/db');
 const { validateEnv } = require('./config/envCheck');
 
 const app = express();
@@ -100,12 +101,14 @@ app.get('/api/health', (req, res) => {
     process.env.EMAIL_USER &&
     (process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD)
   );
+  const lastDbError = mongoose.connection.readyState === 1 ? null : getLastDbError();
   res.status(200).json({
     status: 'ok',
     message: 'AI Expense Tracker API is running',
     checks: {
       databaseConfigured: dbConfigured,
       databaseConnected: mongoose.connection.readyState === 1,
+      databaseError: lastDbError,
       emailConfigured
     }
   });
