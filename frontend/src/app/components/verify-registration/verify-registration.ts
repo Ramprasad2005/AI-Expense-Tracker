@@ -118,14 +118,35 @@ export class VerifyRegistrationComponent implements OnInit, OnDestroy {
 
   onOtpInput(event: any, index: number): void {
     const input = event.target as HTMLInputElement;
-    const value = input.value;
+    const digits = (input.value || '').replace(/\D/g, '');
 
-    if (value && !/^[0-9]$/.test(value)) {
+    if (!digits) {
       input.value = '';
+      this.otpForm.get(`otp${index}`)?.setValue('');
       return;
     }
 
-    if (value && index < 5) {
+    // Handle mobile autofill or multi-digit input cleanly
+    if (digits.length > 1) {
+      const startIndex = digits.length >= 6 ? 0 : index;
+      const patchObj: any = {};
+      let lastFilled = startIndex;
+      for (let i = 0; i < digits.length && (startIndex + i) < 6; i++) {
+        patchObj[`otp${startIndex + i}`] = digits[i];
+        lastFilled = startIndex + i;
+      }
+      this.otpForm.patchValue(patchObj);
+      this.cdr.detectChanges();
+      const targetIndex = digits.length >= 6 ? 5 : Math.min(lastFilled + 1, 5);
+      const nextTarget = document.getElementById(`otp-${targetIndex}`) as HTMLInputElement;
+      if (nextTarget) nextTarget.focus();
+      return;
+    }
+
+    input.value = digits;
+    this.otpForm.get(`otp${index}`)?.setValue(digits);
+
+    if (index < 5) {
       const nextInput = document.getElementById(`otp-${index + 1}`) as HTMLInputElement;
       if (nextInput) nextInput.focus();
     }
@@ -137,12 +158,14 @@ export class VerifyRegistrationComponent implements OnInit, OnDestroy {
     if (event.key === 'Backspace') {
       if (!input.value && index > 0) {
         const prevInput = document.getElementById(`otp-${index - 1}`) as HTMLInputElement;
+        this.otpForm.get(`otp${index - 1}`)?.setValue('');
         if (prevInput) {
-          prevInput.focus();
           prevInput.value = '';
+          prevInput.focus();
         }
       } else {
         input.value = '';
+        this.otpForm.get(`otp${index}`)?.setValue('');
       }
     } else if (event.key === 'ArrowLeft' && index > 0) {
       const prevInput = document.getElementById(`otp-${index - 1}`) as HTMLInputElement;

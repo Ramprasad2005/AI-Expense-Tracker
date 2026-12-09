@@ -1,4 +1,4 @@
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, OnInit, inject, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule } from '@angular/forms';
@@ -17,6 +17,7 @@ export class LoginComponent implements OnInit {
   private authService = inject(AuthService);
   private notificationService = inject(NotificationService);
   private router = inject(Router);
+  private cdr = inject(ChangeDetectorRef);
 
   loginForm!: FormGroup;
   loading = false;
@@ -51,6 +52,7 @@ export class LoginComponent implements OnInit {
     }
 
     this.loading = true;
+    this.cdr.detectChanges();
     const credentials = this.loginForm.value;
 
     this.authService.login(credentials).subscribe({
@@ -62,11 +64,14 @@ export class LoginComponent implements OnInit {
         } else {
           this.notificationService.showToast(res.message || 'Login failed', 'danger');
         }
+        this.cdr.detectChanges();
       },
       error: (err) => {
         this.loading = false;
         console.error(err);
-        const errMsg = err.error?.message || 'Invalid email or password.';
+        const errMsg = err.status === 0
+          ? 'Unable to connect to the server. Please try again in a moment.'
+          : (err.error?.message || 'Invalid email or password.');
         
         // Catch unverified state
         if (err.error?.isUnverified || errMsg.toLowerCase().includes('verify your email') || errMsg.toLowerCase().includes('not verified')) {
@@ -76,6 +81,7 @@ export class LoginComponent implements OnInit {
         } else {
           this.notificationService.showToast(errMsg, 'danger');
         }
+        this.cdr.detectChanges();
       }
     });
   }
@@ -90,6 +96,7 @@ export class LoginComponent implements OnInit {
     if (!this.unverifiedEmail) return;
 
     this.resendLoading = true;
+    this.cdr.detectChanges();
     this.authService.resendOtp(this.unverifiedEmail).subscribe({
       next: (res) => {
         this.resendLoading = false;
@@ -99,13 +106,19 @@ export class LoginComponent implements OnInit {
         } else {
           this.notificationService.showToast(res.message || 'Failed to send verification code.', 'danger');
         }
+        this.cdr.detectChanges();
       },
       error: (err) => {
         this.resendLoading = false;
         console.error(err);
-        const msg = err.error?.message || 'Failed to send verification code.';
-        this.notificationService.showToast(msg, 'danger');
-        this.router.navigate(['/verify-otp'], { queryParams: { email: this.unverifiedEmail } });
+        const msg = err.status === 0
+          ? 'Unable to connect to the server. Please try again in a moment.'
+          : (err.error?.message || 'Failed to send verification code.');
+        this.notificationService.showToast(msg, err.status === 429 ? 'warning' : 'danger');
+        if (err.status === 429) {
+          this.router.navigate(['/verify-otp'], { queryParams: { email: this.unverifiedEmail } });
+        }
+        this.cdr.detectChanges();
       }
     });
   }

@@ -22,6 +22,7 @@ export const routes: Routes = [
   { path: 'verify-email', component: VerifyRegistrationComponent },
   { path: 'verify-registration', component: VerifyRegistrationComponent },
   { path: 'verify-otp', component: VerifyRegistrationComponent },
+  { path: 'forgot-password', component: ForgotPasswordComponent },
   { path: 'reset-password', component: ForgotPasswordComponent },
   { path: 'dashboard', component: DashboardComponent, canActivate: [authGuard] },
   { path: 'income', component: IncomeComponent, canActivate: [authGuard] },

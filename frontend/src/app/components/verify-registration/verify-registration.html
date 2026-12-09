@@ -35,17 +35,21 @@
             <div class="d-flex justify-content-center gap-2 gap-sm-3 mb-2" (paste)="onOtpPaste($event)">
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-0"
-                maxLength="1"
+                maxLength="6"
                 class="otp-box-gold text-center font-monospace"
                 formControlName="otp0"
                 (input)="onOtpInput($event, 0)"
                 (keydown)="onOtpKeyDown($event, 0)"
-                autocomplete="off"
+                autocomplete="one-time-code"
                 placeholder="•"
               >
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-1"
                 maxLength="1"
                 class="otp-box-gold text-center font-monospace"
@@ -57,6 +61,8 @@
               >
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-2"
                 maxLength="1"
                 class="otp-box-gold text-center font-monospace"
@@ -68,6 +74,8 @@
               >
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-3"
                 maxLength="1"
                 class="otp-box-gold text-center font-monospace"
@@ -79,6 +87,8 @@
               >
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-4"
                 maxLength="1"
                 class="otp-box-gold text-center font-monospace"
@@ -90,6 +100,8 @@
               >
               <input 
                 type="text" 
+                inputmode="numeric"
+                pattern="[0-9]*"
                 id="otp-5"
                 maxLength="1"
                 class="otp-box-gold text-center font-monospace"

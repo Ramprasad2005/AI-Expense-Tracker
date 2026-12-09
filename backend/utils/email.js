@@ -8,27 +8,78 @@ const getFrontendUrl = () => {
   return 'https://aiexpensetrackerbeta.vercel.app';
 };
 
+// Escape HTML entities for dynamic user values interpolated into HTML emails
+const escapeHtml = (value) => {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+};
+
+// Normalize SMTP configuration and credentials
+const getSmtpConfig = () => {
+  const host = (process.env.EMAIL_HOST || 'smtp.gmail.com').trim();
+  const rawPort = process.env.EMAIL_PORT ? String(process.env.EMAIL_PORT).trim() : '';
+  const port = parseInt(rawPort || '587', 10);
+  const user = (process.env.EMAIL_USER || '').trim();
+  let pass = (process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD || '').trim();
+
+  // Gmail App Passwords are often copied with spaces every 4 characters
+  if (host.toLowerCase().includes('gmail') && /^[a-zA-Z0-9]{4}(?:\s[a-zA-Z0-9]{4}){3}$/.test(pass)) {
+    pass = pass.replace(/\s+/g, '');
+  }
+
+  const fromEmail = (process.env.EMAIL_FROM || user || 'noreply@aiexpensetracker.com').trim();
+  const secure = process.env.EMAIL_SECURE
+    ? process.env.EMAIL_SECURE.trim().toLowerCase() === 'true'
+    : port === 465;
+
+  return { host, port, rawPort, secure, user, pass, fromEmail };
+};
+
+const createTransporter = ({ host, port, secure, user, pass }) => {
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000
+  });
+};
+
+const isRetryableConnectionError = (error) => {
+  const retryableCodes = new Set(['ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'ESOCKET', 'ENOTFOUND', 'EAI_AGAIN']);
+  return retryableCodes.has(error?.code);
+};
+
 // Main helper to send email
 const sendEmail = async (options) => {
-  const host = process.env.EMAIL_HOST || 'smtp.gmail.com';
-  const port = parseInt(process.env.EMAIL_PORT || '587');
-  const user = process.env.EMAIL_USER;
-  const pass = process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD;
-  const from = user || 'noreply@aiexpensetracker.com';
+  const smtp = getSmtpConfig();
+  const hasCredentials = !!(smtp.user && smtp.pass);
 
   console.log('\n[EMAIL DEBUG] ─── sendEmail called ───');
   console.log(`[EMAIL DEBUG] To: ${options.email}`);
   console.log(`[EMAIL DEBUG] Subject: ${options.subject}`);
+  console.log(`[EMAIL DEBUG] Host: ${smtp.host}:${smtp.port} (secure=${smtp.secure})`);
   console.log(`[EMAIL DEBUG] FRONTEND_URL: ${getFrontendUrl()}`);
 
-  const hasCredentials = user && pass;
-
   if (!hasCredentials) {
+    if (process.env.VERCEL) {
+      const err = new Error('Email service is not configured: missing EMAIL_USER or EMAIL_PASS environment variables.');
+      err.code = 'EMAIL_NOT_CONFIGURED';
+      console.error('[EMAIL ERROR] ❌', err.message);
+      throw err;
+    }
+
     console.warn('[EMAIL WARN] Missing SMTP credentials. Falling back to mock console email.');
     console.warn('[EMAIL WARN] Set EMAIL_USER and EMAIL_PASS in .env');
-    const plainText = options.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const plainText = (options.text || options.html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
     console.log('\n========================================================================');
-    console.log(`[MOCK EMAIL SENT]`);
+    console.log('[MOCK EMAIL SENT]');
     console.log(`To:      ${options.email}`);
     console.log(`Subject: ${options.subject}`);
     console.log(`Body:    ${plainText.slice(0, 350)}...`);
@@ -36,26 +87,57 @@ const sendEmail = async (options) => {
     return { success: true, mock: true };
   }
 
+  const fromHeader = smtp.fromEmail.includes('<')
+    ? smtp.fromEmail
+    : `"AI Expense Tracker" <${smtp.fromEmail}>`;
+
+  const plainText = options.text || options.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const mailOptions = {
+    from: fromHeader,
+    to: options.email,
+    subject: options.subject,
+    text: plainText,
+    html: options.html
+  };
+
   try {
-    const transporter = nodemailer.createTransport({
-      host,
-      port,
-      secure: port === 465,
-      auth: { user, pass }
-    });
-
-    const mailOptions = {
-      from: `"AI Expense Tracker" <${from}>`,
-      to: options.email,
-      subject: options.subject,
-      html: options.html
-    };
-
+    const transporter = createTransporter(smtp);
     const info = await transporter.sendMail(mailOptions);
     console.log(`[EMAIL DEBUG] ✅ Email sent successfully! Message ID: ${info.messageId}`);
     return { success: true, mock: false, messageId: info.messageId };
   } catch (error) {
-    console.error('[EMAIL ERROR] ❌ Failed to send email:', error.message);
+    // If Gmail port 587 fails due to a transient socket/timeout on serverless, retry once on 465 (SSL)
+    const shouldRetryGmailSsl =
+      smtp.host.toLowerCase() === 'smtp.gmail.com' &&
+      smtp.port === 587 &&
+      (!smtp.rawPort || smtp.rawPort === '587') &&
+      isRetryableConnectionError(error);
+
+    if (shouldRetryGmailSsl) {
+      console.warn(`[EMAIL WARN] Port 587 connection failed (${error.code || error.message}). Retrying smtp.gmail.com:465 (SSL)...`);
+      try {
+        const fallbackTransporter = createTransporter({ ...smtp, port: 465, secure: true });
+        const info = await fallbackTransporter.sendMail(mailOptions);
+        console.log(`[EMAIL DEBUG] ✅ Email sent via port 465! Message ID: ${info.messageId}`);
+        return { success: true, mock: false, messageId: info.messageId };
+      } catch (fallbackError) {
+        console.error('[EMAIL ERROR] ❌ Port 465 fallback also failed:', {
+          message: fallbackError.message,
+          code: fallbackError.code,
+          responseCode: fallbackError.responseCode,
+          command: fallbackError.command
+        });
+        throw fallbackError;
+      }
+    }
+
+    console.error('[EMAIL ERROR] ❌ Failed to send email:', {
+      message: error.message,
+      code: error.code,
+      responseCode: error.responseCode,
+      command: error.command
+    });
     throw error;
   }
 };
@@ -68,7 +150,7 @@ const getHtmlLayout = (title, content) => {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${title}</title>
+  <title>${escapeHtml(title)}</title>
   <!--[if mso]>
   <style type="text/css">
     table { border-collapse: collapse; }
@@ -128,8 +210,9 @@ const getHtmlLayout = (title, content) => {
 // Welcome email
 const sendWelcomeEmail = async (email, username) => {
   const frontendUrl = getFrontendUrl();
+  const safeUsername = escapeHtml(username || 'User');
   const content = `
-    <h2 style="margin: 0 0 16px 0; color: #FFFFFF; font-size: 22px; font-weight: 700;">Welcome, ${username}!</h2>
+    <h2 style="margin: 0 0 16px 0; color: #FFFFFF; font-size: 22px; font-weight: 700;">Welcome, ${safeUsername}!</h2>
     <p style="margin: 0 0 24px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
       Your executive account has been initialized. Track liquidity streams, manage corporate envelopes, and receive real-time portfolio suggestions powered by Google Gemini AI.
     </p>
@@ -141,9 +224,10 @@ const sendWelcomeEmail = async (email, username) => {
       </tr>
     </table>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: 'Welcome to Centurion AI Expense Tracker',
+    text: `Welcome to Centurion AI Expense Tracker, ${username || 'User'}! Access your portal at ${frontendUrl}/login`,
     html: getHtmlLayout('Welcome', content)
   });
 };
@@ -151,10 +235,11 @@ const sendWelcomeEmail = async (email, username) => {
 // Verification Link for Registration
 const sendVerificationEmail = async (email, username, token) => {
   const frontendUrl = getFrontendUrl();
-  const verificationUrl = `${frontendUrl}/verify-email?token=${token}`;
+  const safeUsername = escapeHtml(username || 'User');
+  const verificationUrl = `${frontendUrl}/verify-email?token=${encodeURIComponent(token)}`;
   const content = `
     <h2 style="margin: 0 0 16px 0; color: #FFFFFF; font-size: 22px; font-weight: 700;">Verify Your Email Address</h2>
-    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${username}</strong>,</p>
+    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${safeUsername}</strong>,</p>
     <p style="margin: 0 0 30px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
       Thank you for registering. Please click the button below to verify your email address and activate your executive dashboard access. This link is valid for <strong>24 hours</strong>.
     </p>
@@ -168,9 +253,10 @@ const sendVerificationEmail = async (email, username, token) => {
     <p style="margin: 0 0 10px 0; color: #B5B5B5; font-size: 13px; line-height: 1.5;">Or copy and paste this link in your browser:</p>
     <p style="margin: 0 0 30px 0; word-break: break-all; font-size: 12px;"><a href="${verificationUrl}" target="_blank" style="color: #D4AF37; text-decoration: underline;">${verificationUrl}</a></p>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: 'Verify Your Email Address - AI Expense Tracker',
+    text: `Hello ${username || 'User'}, verify your email address here: ${verificationUrl}`,
     html: getHtmlLayout('Email Verification', content)
   });
 };
@@ -178,10 +264,11 @@ const sendVerificationEmail = async (email, username, token) => {
 // Password Reset Link
 const sendPasswordResetEmail = async (email, username, token) => {
   const frontendUrl = getFrontendUrl();
-  const resetUrl = `${frontendUrl}/reset-password?token=${token}`;
+  const safeUsername = escapeHtml(username || 'User');
+  const resetUrl = `${frontendUrl}/reset-password?token=${encodeURIComponent(token)}`;
   const content = `
     <h2 style="margin: 0 0 16px 0; color: #FFFFFF; font-size: 22px; font-weight: 700;">Password Reset Request</h2>
-    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${username}</strong>,</p>
+    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${safeUsername}</strong>,</p>
     <p style="margin: 0 0 30px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
       You requested to reset your account password for <strong>AI Expense Tracker</strong>. Click the button below to choose a new password. This link is secure and valid for <strong>1 hour</strong>.
     </p>
@@ -199,18 +286,20 @@ const sendPasswordResetEmail = async (email, username, token) => {
 
     <p style="margin: 0; color: #777777; font-size: 13px; line-height: 1.5;">If you did not request a password reset, please ignore this email and your password will remain unchanged.</p>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: 'Password Reset Request - AI Expense Tracker',
+    text: `Hello ${username || 'User'}, reset your AI Expense Tracker password using this link (valid for 1 hour): ${resetUrl}`,
     html: getHtmlLayout('Password Reset Link', content)
   });
 };
 
 // Password Change Confirmation
 const sendPasswordChangedEmail = async (email, username) => {
+  const safeUsername = escapeHtml(username || 'User');
   const content = `
     <h2 style="margin: 0 0 16px 0; color: #FFFFFF; font-size: 22px; font-weight: 700;">Security Alert: Password Updated</h2>
-    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${username}</strong>,</p>
+    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${safeUsername}</strong>,</p>
     <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
       This email confirms that the password for your <strong>AI Expense Tracker</strong> account was successfully updated.
     </p>
@@ -218,19 +307,21 @@ const sendPasswordChangedEmail = async (email, username) => {
       If you did not perform this change, please reset your password immediately or contact executive security support.
     </p>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: 'Security Alert: Password Changed',
+    text: `Hello ${username || 'User'}, this confirms that your AI Expense Tracker password was updated.`,
     html: getHtmlLayout('Password Changed', content)
   });
 };
 
 // Budget Alert Exceeded
 const sendBudgetAlertEmail = async (email, budgetLimit, totalSpent, month) => {
+  const safeMonth = escapeHtml(month);
   const content = `
     <h2 style="margin: 0 0 16px 0; color: #FF5A5F; font-size: 22px; font-weight: 700;">Warning: Budget Exceeded</h2>
     <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
-      You have exceeded your monthly threshold for period <strong style="color: #FFFFFF;">${month}</strong>.
+      You have exceeded your monthly threshold for period <strong style="color: #FFFFFF;">${safeMonth}</strong>.
     </p>
     <div style="background-color: #251214; padding: 20px; border-radius: 10px; margin: 20px 0; border: 1px solid rgba(255, 90, 95, 0.4); text-align: left;">
       <p style="margin: 5px 0; color: #FFFFFF;"><strong>Budget Limit:</strong> ₹${budgetLimit.toFixed(2)}</p>
@@ -238,31 +329,37 @@ const sendBudgetAlertEmail = async (email, budgetLimit, totalSpent, month) => {
     </div>
     <p style="margin: 0; color: #B5B5B5; font-size: 14px;">Review your expense records to optimize high-outflow categories.</p>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: `Budget Warning: Limit Exceeded for ${month}`,
+    text: `Budget Warning for ${month}: Budget Limit ₹${budgetLimit.toFixed(2)}, Total Outflow ₹${totalSpent.toFixed(2)}.`,
     html: getHtmlLayout('Budget Exceeded', content)
   });
 };
 
 // Account notification
 const sendAccountNotificationEmail = async (email, subject, message) => {
+  const safeSubject = escapeHtml(subject);
+  const safeMessage = escapeHtml(message);
   const content = `
-    <h2 style="margin: 0 0 16px 0; color: #D4AF37; font-size: 22px; font-weight: 700;">${subject}</h2>
-    <p style="margin: 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">${message}</p>
+    <h2 style="margin: 0 0 16px 0; color: #D4AF37; font-size: 22px; font-weight: 700;">${safeSubject}</h2>
+    <p style="margin: 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">${safeMessage}</p>
   `;
-  await sendEmail({
+  return await sendEmail({
     email,
     subject: `Account Notice: ${subject}`,
+    text: `${subject}: ${message}`,
     html: getHtmlLayout('Account Notice', content)
   });
 };
 
 // Modern 6-Digit Registration OTP Email
 const sendOtpVerificationEmail = async (email, username, otp) => {
+  const safeUsername = escapeHtml(username || 'User');
+  const safeOtp = escapeHtml(otp);
   const content = `
     <h2 style="margin: 0 0 12px 0; color: #FFFFFF; font-size: 22px; font-weight: 700; letter-spacing: 0.5px;">Verify Your Email Address</h2>
-    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${username || 'User'}</strong>,</p>
+    <p style="margin: 0 0 20px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">Hello <strong style="color: #FFFFFF;">${safeUsername}</strong>,</p>
     <p style="margin: 0 0 24px 0; color: #B5B5B5; font-size: 15px; line-height: 1.6;">
       Thank you for registering with <strong>AI Expense Tracker</strong>. Please enter the following 6-digit verification code to complete your account activation:
     </p>
@@ -271,7 +368,7 @@ const sendOtpVerificationEmail = async (email, username, otp) => {
     <div style="background-color: #0D0D0D; border: 1px solid rgba(212, 175, 55, 0.4); border-radius: 12px; padding: 24px 16px; margin: 0 auto 24px auto; max-width: 380px; text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,0.6);">
       <p style="margin: 0 0 8px 0; color: #D4AF37; font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;">YOUR VERIFICATION CODE</p>
       <div style="color: #D4AF37; font-family: 'Courier New', Courier, monospace, sans-serif; font-size: 38px; font-weight: 800; letter-spacing: 12px; padding: 8px 0; display: inline-block;">
-        ${otp}
+        ${safeOtp}
       </div>
       <p style="margin: 12px 0 0 0; color: #E5C158; font-size: 13px; font-weight: 600;">
         This code expires in 10 minutes.
@@ -288,12 +385,14 @@ const sendOtpVerificationEmail = async (email, username, otp) => {
   return await sendEmail({
     email,
     subject: 'Verify Your AI Expense Tracker Account',
+    text: `Hello ${username || 'User'}, your AI Expense Tracker 6-digit verification code is ${otp}. This code expires in 10 minutes.`,
     html: getHtmlLayout('Verify Your Email', content)
   });
 };
 
 module.exports = {
   getFrontendUrl,
+  sendEmail,
   sendWelcomeEmail,
   sendVerificationEmail,
   sendOtpVerificationEmail,

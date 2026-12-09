@@ -8,21 +8,61 @@ const { validateEnv } = require('./config/envCheck');
 
 const app = express();
 
+// Trust Vercel / reverse-proxy headers for accurate client IPs
+app.set('trust proxy', 1);
+
 // Validate Environment Variables on Startup
 validateEnv();
 
-// Connect to Database
-connectDB();
+// Initiate Database Connection (errors handled per-request via ensureDB middleware)
+connectDB().catch((err) => {
+  console.error('[DB INIT WARN] Initial MongoDB connection deferred:', err.message);
+});
+
+// Build allowed CORS origins list
+const envOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((url) => url.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const staticAllowedOrigins = new Set([
+  ...envOrigins,
+  'https://aiexpensetrackerbeta.vercel.app',
+  'http://localhost:4200',
+  'http://localhost:8080'
+]);
+
+const isOriginAllowed = (origin) => {
+  if (!origin) return true;
+  const cleanOrigin = origin.trim().replace(/\/$/, '');
+  if (staticAllowedOrigins.has(cleanOrigin)) return true;
+  if (/^https:\/\/aiexpensetrackerbeta(-[a-z0-9-]+)?\.vercel\.app$/i.test(cleanOrigin)) return true;
+  if (/^https:\/\/ai-expense-tracker(-[a-z0-9-]+)?\.vercel\.app$/i.test(cleanOrigin)) return true;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin)) return true;
+  return false;
+};
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    console.warn(`[CORS BLOCKED] Origin rejected: ${origin}`);
+    return callback(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+  optionsSuccessStatus: 204
+};
+
+// Apply CORS and explicit preflight handling BEFORE security/DB/route middleware
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // Security Middleware
-app.use(helmet());
-app.use(cors({
-  origin: process.env.FRONTEND_URL 
-    ? [process.env.FRONTEND_URL.trim().replace(/\/$/, ''), 'https://aiexpensetrackerbeta.vercel.app', 'http://localhost:4200'] 
-    : ['https://aiexpensetrackerbeta.vercel.app', 'http://localhost:4200', '*'],
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' }
 }));
 app.use(express.json());
 
@@ -48,13 +88,30 @@ if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
 }
 
-// Basic Route
+// Basic Routes (no DB dependency required)
 app.get('/', (req, res) => {
   res.status(200).json({ status: 'ok', message: 'AI Expense Tracker API is active' });
 });
 
 app.get('/api/health', (req, res) => {
   res.status(200).json({ status: 'ok', message: 'AI Expense Tracker API is running' });
+});
+
+// Ensure MongoDB is connected before handling API routes (serverless cold-start safe)
+app.use('/api', async (req, res, next) => {
+  if (req.method === 'OPTIONS' || req.path === '/health') {
+    return next();
+  }
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    console.error('[DB MIDDLEWARE ERROR]', error.message);
+    res.status(503).json({
+      success: false,
+      message: 'Database connection temporarily unavailable. Please try again.'
+    });
+  }
 });
 
 // Routes
@@ -97,7 +154,12 @@ app.use((err, req, res, next) => {
   });
 });
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-});
+// Only bind a listening port when executed directly outside Vercel serverless
+if (!process.env.VERCEL && require.main === module) {
+  const PORT = process.env.PORT || 5000;
+  app.listen(PORT, () => {
+    console.log(`Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
+  });
+}
+
+module.exports = app;

@@ -7,25 +7,32 @@ const rateLimitData = {};
  */
 const rateLimiter = (limit, windowMs) => {
   return (req, res, next) => {
-    // Basic IP detection
-    const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
+    // Never rate-limit CORS preflight requests
+    if (req.method === 'OPTIONS') {
+      return next();
+    }
+
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const clientIp = typeof forwardedFor === 'string' && forwardedFor.trim()
+      ? forwardedFor.split(',')[0].trim()
+      : (req.ip || req.socket?.remoteAddress || 'unknown');
     const now = Date.now();
 
-    if (!rateLimitData[ip]) {
-      rateLimitData[ip] = [];
+    if (!rateLimitData[clientIp]) {
+      rateLimitData[clientIp] = [];
     }
 
     // Keep only requests made within the current time window
-    rateLimitData[ip] = rateLimitData[ip].filter(timestamp => now - timestamp < windowMs);
+    rateLimitData[clientIp] = rateLimitData[clientIp].filter(timestamp => now - timestamp < windowMs);
 
-    if (rateLimitData[ip].length >= limit) {
+    if (rateLimitData[clientIp].length >= limit) {
       return res.status(429).json({
         success: false,
         message: 'Too many requests from this IP. Please try again later.'
       });
     }
 
-    rateLimitData[ip].push(now);
+    rateLimitData[clientIp].push(now);
     next();
   };
 };

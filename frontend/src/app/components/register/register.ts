@@ -1,4 +1,4 @@
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, OnInit, inject, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterLink } from '@angular/router';
 import { FormBuilder, FormGroup, Validators, ReactiveFormsModule, AbstractControl, ValidationErrors } from '@angular/forms';
@@ -17,6 +17,7 @@ export class RegisterComponent implements OnInit {
   private authService = inject(AuthService);
   private notificationService = inject(NotificationService);
   private router = inject(Router);
+  private cdr = inject(ChangeDetectorRef);
 
   registerForm!: FormGroup;
   loading = false;
@@ -57,6 +58,7 @@ export class RegisterComponent implements OnInit {
     }
 
     this.loading = true;
+    this.cdr.detectChanges();
     const { fullName, username, email, password } = this.registerForm.value;
     const role = email.toLowerCase().startsWith('admin@') ? 'admin' : 'user';
 
@@ -69,14 +71,18 @@ export class RegisterComponent implements OnInit {
         } else {
           this.notificationService.showToast(res.message || 'Registration failed', 'danger');
         }
+        this.cdr.detectChanges();
       },
       error: (err) => {
         this.loading = false;
         console.error(err);
-        const errMsg = err.status === 409
-          ? (err.error?.message || 'Email or Username already registered.')
-          : (err.error?.message || 'Registration failed.');
+        const errMsg = err.status === 0
+          ? 'Unable to connect to the server. Please try again in a moment.'
+          : (err.status === 409
+            ? (err.error?.message || 'Email or Username already registered.')
+            : (err.error?.message || 'Registration failed.'));
         this.notificationService.showToast(errMsg, 'danger');
+        this.cdr.detectChanges();
       }
     });
   }
