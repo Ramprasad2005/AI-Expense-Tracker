@@ -3,8 +3,22 @@ const mongoose = require('mongoose');
 // Cache the Mongoose connection across serverless invocations
 const cached = global.__mongooseCache || (global.__mongooseCache = { conn: null, promise: null });
 
+const getMongoUri = () => {
+  const raw = process.env.MONGO_URI || process.env.MONGODB_URI || '';
+  return raw.trim().replace(/^['"]|['"]$/g, '');
+};
+
 const connectDB = async () => {
-  const mongoURI = process.env.MONGO_URI || process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/expense-tracker';
+  const cleanURI = getMongoUri();
+
+  if (process.env.VERCEL && !cleanURI) {
+    const err = new Error('Missing MONGO_URI or MONGODB_URI environment variable.');
+    err.code = 'DB_NOT_CONFIGURED';
+    console.error('[DB ERROR]', err.message);
+    throw err;
+  }
+
+  const mongoURI = cleanURI || 'mongodb://127.0.0.1:27017/expense-tracker';
 
   if (cached.conn && mongoose.connection.readyState === 1) {
     return cached.conn;

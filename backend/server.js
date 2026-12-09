@@ -3,6 +3,7 @@ const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { validateEnv } = require('./config/envCheck');
 
@@ -94,7 +95,20 @@ app.get('/', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.status(200).json({ status: 'ok', message: 'AI Expense Tracker API is running' });
+  const dbConfigured = !!(process.env.MONGO_URI || process.env.MONGODB_URI);
+  const emailConfigured = !!(
+    process.env.EMAIL_USER &&
+    (process.env.EMAIL_PASS || process.env.EMAIL_PASSWORD)
+  );
+  res.status(200).json({
+    status: 'ok',
+    message: 'AI Expense Tracker API is running',
+    checks: {
+      databaseConfigured: dbConfigured,
+      databaseConnected: mongoose.connection.readyState === 1,
+      emailConfigured
+    }
+  });
 });
 
 // Ensure MongoDB is connected before handling API routes (serverless cold-start safe)
